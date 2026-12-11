@@ -93,6 +93,16 @@ public partial class ResetSettings : ObservableObject
     /// </remarks>
     [ObservableProperty] private List<string> _subjectActionRules = [];
 
+    /// <summary>
+    /// 哪两节课之间不自动还原。格式见 <see cref="BreakSkipEntry"/>。
+    /// </summary>
+    [ObservableProperty] private List<string> _noResetBreaks = [];
+
+    /// <summary>
+    /// 已经自动还原过的那个课间。重启插件后也不会在同一个课间再弹一次。
+    /// </summary>
+    [ObservableProperty] private string _handledBreakKey = "";
+
     #endregion
 
     #region 外部触发（URL / 自动化）
@@ -115,6 +125,17 @@ public partial class ResetSettings : ObservableObject
     /// </remarks>
     [ObservableProperty] private string _uriTriggerToken = "";
 
+    /// <summary>
+    /// 允许通过本机回环地址的 HTTP 链接触发，例如 <c>http://127.0.0.1:18273/run</c>。
+    /// </summary>
+    /// <remarks>
+    /// 服务只监听 127.0.0.1，不对局域网开放；链接令牌和 classisland: 链接共用同一个。
+    /// </remarks>
+    [ObservableProperty] private bool _enableLocalHttpTrigger = true;
+
+    /// <summary>本机触发服务监听的端口。</summary>
+    [ObservableProperty] private int _localHttpPort = 18273;
+
     #endregion
 
     #region 考试 / 免打扰
@@ -131,6 +152,14 @@ public partial class ResetSettings : ObservableObject
 
     /// <summary>免打扰时刻的日期。跨零点时据此判断「已经到明天了」。</summary>
     [ObservableProperty] private DateTime _quietUntilDate = DateTime.MinValue;
+
+    /// <summary>
+    /// 按时间段免还原。可指定周几、生效日期范围、重复频率，格式见 <see cref="NoResetPeriodEntry"/>。
+    /// </summary>
+    [ObservableProperty] private List<string> _noResetPeriods = [];
+
+    /// <summary>已经用掉的「一次」型免还原规则，导入配置时不带走。</summary>
+    [ObservableProperty] private List<string> _handledPeriods = [];
 
     #endregion
 
@@ -444,6 +473,8 @@ public partial class ResetSettings : ObservableObject
 
             // 机器相关字段留在本地，不跟着配置走。
             loaded.QuietUntilDate = DateTime.MinValue;
+            loaded.HandledBreakKey = "";
+            loaded.HandledPeriods = [];
             loaded.LegacyMoveToDesktopFolder = null;
             loaded.LegacyDeleteWithoutRecycleBin = null;
             loaded.NeverCloseProcesses = null;

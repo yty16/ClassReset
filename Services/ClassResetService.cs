@@ -40,6 +40,10 @@ internal sealed class ClassResetService : IHostedService
 
     private ILessonsService? _lessons;
     private IProfileService? _profiles;
+    private ExternalTriggerService? _externalTrigger;
+    private LocalHttpTriggerService? _localTrigger;
+    private bool _localTriggerEnabled;
+    private int _localTriggerPort;
 
     /// <summary>上一次从「上课」切出来的时刻。为空表示当前不在「刚下课」的窗口里。</summary>
     private DateTime? _classEndedAt;
@@ -116,9 +120,18 @@ internal sealed class ClassResetService : IHostedService
         _lessons = IAppHost.GetService<ILessonsService>();
         _profiles = IAppHost.GetService<IProfileService>();
 
-        // 外部触发链接（classisland://plugins/classreset/...）。
+        // 外部触发链接（classisland://plugins/classreset/...）和本机 127.0.0.1 HTTP 链接。
         // 注册失败只记一笔，不影响插件本体。
-        new ExternalTriggerService(this).Register();
+        _externalTrigger = new ExternalTriggerService(this);
+        _externalTrigger.Register();
+        _localTrigger = new LocalHttpTriggerService(this, _externalTrigger);
+        var triggerError = _localTrigger.Start();
+        if (triggerError is not null)
+        {
+            RecordExternal($"本机触发服务未启动：{triggerError}");
+        }
+        _localTriggerEnabled = ResetSettings.Current.EnableLocalHttpTrigger;
+        _localTriggerPort = ResetSettings.Current.LocalHttpPort;
 
         // 这个 Tick 跑在 Avalonia 的 DispatcherTimer 上。抛出去会被 ClassIsland 的
         // 全局异常处理接住，然后 DiagnosticService.DisableCorruptPlugins() 会按堆栈里的
@@ -140,6 +153,8 @@ internal sealed class ClassResetService : IHostedService
 
     public Task StopAsync(CancellationToken cancellationToken)
     {
+        _localTrigger?.Stop();
+        _localTrigger = null;
         _timer.Stop();
         // 重试定时器也要停。留着的话插件停用之后还会再弹一次遮罩。
         _retryTimer?.Stop();
@@ -185,6 +200,14 @@ internal sealed class ClassResetService : IHostedService
     private void Tick()
     {
         var settings = ResetSettings.Current;
+
+        // 设置页改了本机触发的开关或端口，下一跳就重启监听，不用再点一次「应用」。
+        if (settings.EnableLocalHttpTrigger != _localTriggerEnabled ||
+            settings.LocalHttpPort != _localTriggerPort)
+        {
+            RestartLocalTrigger();
+        }
+
         if (_lessons is null || _busy)
         {
             return;
@@ -238,15 +261,54 @@ internal sealed class ClassResetService : IHostedService
             return;
         }
 
+        // 这个课间已经自动处理过了。落盘保存，重启插件也不会再弹第二次。
+        var breakKey = endedAt.ToString("yyyy-MM-dd HH:mm:ss");
+        if (string.Equals(settings.HandledBreakKey, breakKey, StringComparison.Ordinal))
+        {
+            return;
+        }
+
         if ((DateTime.Now - endedAt).TotalSeconds < Math.Max(5, settings.DelaySecondsAfterClass))
         {
             return;
         }
 
-        // 到点了，这一轮只判断一次。
-        _handledThisBreak = true;
-
         var (prev, next) = GetNeighbourClasses();
+
+        // 「指定课间不还原」优先于下一步判断。序号按课表里的正课从 1 开始数。
+        var prevClass = prev is null ? 0 : prev.Value.ClassIndex + 1;
+        var nextClass = next is null ? 0 : next.Value.ClassIndex + 1;
+        if (prevClass > 0 && BreakSkipEntry.IsMatch(settings.NoResetBreaks, prevClass, nextClass))
+        {
+            Record($"跳过：第 {prevClass} 节与第 {(nextClass == 0 ? "当天结束" : nextClass.ToString())} 节之间不还原");
+            MarkBreakHandled(settings, breakKey);
+            return;
+        }
+
+        // 自定义不还原时间段。手动执行仍不受影响——这里只在自动流程里判。
+        if (NoResetPeriodEntry.IsAnyActive(settings.NoResetPeriods,
+                new HashSet<string>(settings.HandledPeriods), DateTime.Now))
+        {
+            // 「一次」规则命中后就消耗掉，下次同一时间不再生效。
+            var used = new List<string>(settings.HandledPeriods);
+            foreach (var entry in NoResetPeriodEntry.ParseAll(settings.NoResetPeriods))
+            {
+                if (entry.Repeat != NoResetRepeat.Once || used.Contains(entry.Key) ||
+                    !entry.IsActive(DateTime.Now, new HashSet<string>(used)))
+                {
+                    continue;
+                }
+                used.Add(entry.Key);
+            }
+            settings.HandledPeriods = used;
+            Record("跳过：当前处于自定义不还原时间段");
+            MarkBreakHandled(settings, breakKey);
+            return;
+        }
+
+        // 到点了，这一轮只判断一次。
+        MarkBreakHandled(settings, breakKey);
+
         var prevSubject = prev is null ? null : ResolveSubjectName(prev.Value.ClassIndex);
 
         // 「这些科目一律不重置」优先于所有别的判断。
@@ -272,6 +334,16 @@ internal sealed class ClassResetService : IHostedService
         _resetRetries = 0;
         AskThenReset(settings, instant ? $"{prevSubject} 下课，直接重置" : "即将还原系统",
             instant ? 0 : settings.CountdownSeconds, prevSubject);
+    }
+
+    /// <summary>把这一轮课间标成已处理；写进设置里，重启插件也不会重复弹。</summary>
+    private void MarkBreakHandled(ResetSettings settings, string key)
+    {
+        _handledThisBreak = true;
+        if (!string.Equals(settings.HandledBreakKey, key, StringComparison.Ordinal))
+        {
+            settings.HandledBreakKey = key;
+        }
     }
 
     /// <summary>弹复原倒计时。被取消就按设置排一次重试。</summary>
@@ -810,8 +882,10 @@ internal sealed class ClassResetService : IHostedService
         {
             ("关闭程序", settings.CloseTaskbarApps, ResetActionKind.CloseApps),
             ("弹出 U 盘", settings.EjectRemovableDrives, ResetActionKind.EjectDrives),
-            ("清理桌面", settings.RecycleNewDesktopItems, ResetActionKind.CleanDesktop),
+            // 先把被删掉的图标补回来，再清掉新增文件，最后才按基线摆位置。
+            // 顺序反了的话，补回来的图标是在排序之后落地的，位置会重新乱掉。
             ("补齐缺失图标", settings.RestoreMissingDesktopItems, ResetActionKind.RestoreMissing),
+            ("清理桌面", settings.RecycleNewDesktopItems, ResetActionKind.CleanDesktop),
             ("恢复图标位置", settings.RestoreIconPositions, ResetActionKind.RestoreIcons)
         };
         if (allowed is not null)
@@ -843,8 +917,8 @@ internal sealed class ClassResetService : IHostedService
 
             RunStep(overlay, 0, steps[0].Enabled, actions, () => CloseApps(settings, dryRun));
             RunStep(overlay, 1, steps[1].Enabled, actions, () => EjectDrives(dryRun));
-            RunStep(overlay, 2, steps[2].Enabled, actions, () => CleanDesktop(settings, dryRun));
-            RunStep(overlay, 3, steps[3].Enabled, actions, () => RestoreMissingItems(settings, dryRun));
+            RunStep(overlay, 2, steps[2].Enabled, actions, () => RestoreMissingItems(settings, dryRun));
+            RunStep(overlay, 3, steps[3].Enabled, actions, () => CleanDesktop(settings, dryRun));
             RunStep(overlay, 4, steps[4].Enabled, actions, () => RestoreIcons(settings, dryRun));
         }).ContinueWith(_ => Dispatcher.UIThread.Post(() =>
         {
@@ -1015,8 +1089,9 @@ internal sealed class ClassResetService : IHostedService
     /// 用录基线时做的备份，把被删掉的桌面项目放回去。
     /// </summary>
     /// <remarks>
-    /// 放在「清理桌面」之后、「恢复图标位置」之前：先把新增的清掉、
-    /// 缺的补回来，最后才按基线摆位置，否则刚补回来的图标没有位置可摆。
+    /// 放在「清理桌面」之前、「恢复图标位置」之前：先把缺的补回来，
+    /// 再清掉新增的，最后才按基线摆位置。排序必须放在所有增删图标的动作之后，
+    /// 否则刚补回来的图标落点时没有再排一次，顺序还是会乱。
     /// </remarks>
     private string RestoreMissingItems(ResetSettings settings, bool dryRun)
     {
@@ -1087,6 +1162,20 @@ internal sealed class ClassResetService : IHostedService
         RestoreMissingDesktopItems = restoreMissing && source.RestoreMissingDesktopItems,
         RestoreIconPositions = icons && source.RestoreIconPositions
     };
+
+    /// <summary>设置页改了本机触发开关或端口之后，重新开一次监听。</summary>
+    internal void RestartLocalTrigger()
+    {
+        _localTriggerEnabled = ResetSettings.Current.EnableLocalHttpTrigger;
+        _localTriggerPort = ResetSettings.Current.LocalHttpPort;
+        _localTrigger?.Stop();
+        _externalTrigger ??= new ExternalTriggerService(this);
+        _localTrigger = new LocalHttpTriggerService(this, _externalTrigger);
+        var error = _localTrigger.Start();
+        RecordExternal(error is null
+            ? $"本机触发服务已启动：http://127.0.0.1:{_localTrigger.Port}/run"
+            : $"本机触发服务未启动：{error}");
+    }
 
     /// <summary>供插件内部组件写一条执行记录。和设置页那些入口共用同一份历史。</summary>
     internal void RecordExternal(string what) => Record(what);

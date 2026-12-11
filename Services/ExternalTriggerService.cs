@@ -57,24 +57,32 @@ internal sealed class ExternalTriggerService
 
     private void OnNavigated(UriNavigationEventArgs args)
     {
-        var settings = ResetSettings.Current;
-        if (!settings.EnableUriTrigger)
+        if (!ResetSettings.Current.EnableUriTrigger)
         {
             _reset.RecordExternal("外部触发链接被设置关闭，已忽略");
             return;
         }
 
-        // 令牌校验：留空就是不设防；填了就必须完全一致。
-        var token = QueryValue(args.Uri, "token");
+        var command = (args.ChildrenPathPatterns.Count > 0 ? args.ChildrenPathPatterns[0] : "run")
+            .Trim().ToLowerInvariant();
+        Invoke(command, QueryValue(args.Uri, "token"));
+    }
+
+    /// <summary>
+    /// 执行一个外部动作。classisland: 链接和本机 127.0.0.1 链接都走这里，
+    /// 令牌校验只做一次，命令也只在这一处分发。
+    /// </summary>
+    public void Invoke(string command, string? token)
+    {
+        var settings = ResetSettings.Current;
+
+        // 令牌留空就是不设防；填了就必须完全一致。
         if (!string.IsNullOrEmpty(settings.UriTriggerToken) &&
             !string.Equals(token, settings.UriTriggerToken, StringComparison.Ordinal))
         {
             _reset.RecordExternal("外部触发链接令牌不匹配，已忽略");
             return;
         }
-
-        var command = (args.ChildrenPathPatterns.Count > 0 ? args.ChildrenPathPatterns[0] : "run")
-            .Trim().ToLowerInvariant();
 
         switch (command)
         {
@@ -127,6 +135,18 @@ internal sealed class ExternalTriggerService
     public static string BuildUri(string command, string? token = null)
     {
         var uri = $"classisland://plugins/{PluginPath}/{command}";
+        if (!string.IsNullOrEmpty(token))
+        {
+            uri += $"?token={Uri.EscapeDataString(token)}";
+        }
+
+        return uri;
+    }
+
+    /// <summary>生成本机回环地址的触发链接，只能在这台电脑上打开。</summary>
+    public static string BuildLocalUrl(string command, int port, string? token = null)
+    {
+        var uri = $"http://127.0.0.1:{port}/{command}";
         if (!string.IsNullOrEmpty(token))
         {
             uri += $"?token={Uri.EscapeDataString(token)}";

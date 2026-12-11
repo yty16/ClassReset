@@ -104,6 +104,21 @@ public partial class ResetSettingsPage : SettingsPageBase, INotifyPropertyChange
             () => _service?.AllSubjectNames ?? [],
             "科目:关程序,弹U盘,清桌面,补图标,排位置",
             NormalizeSubjectActions, "格式无法识别，如 体育:弹U盘,排位置");
+
+        Editor("NoResetBreaksEditor")?.Configure(
+            () => Settings.NoResetBreaks.ToList(),
+            list => { Settings.NoResetBreaks = list; Settings.Save(); RefreshLight(); },
+            () => Enumerable.Range(1, 8).Select(x => $"{x}-{x + 1}").ToList(),
+            "如 2-3：第 2 节与第 3 节之间不还原",
+            NormalizeBreak, "格式无法识别，如 2-3");
+
+        Editor("NoResetPeriodsEditor")?.Configure(
+            () => Settings.NoResetPeriods.ToList(),
+            list => { Settings.NoResetPeriods = list; Settings.Save(); RefreshLight(); },
+            () => ["09:00-11:30 工作日 每天", "12:30-14:00 * 每周",
+                   "18:00-20:00 周五 2026-12-01~2026-12-31 一次"],
+            "时刻 周几 日期范围 频率；例：09:00-11:30 周一二三 每周",
+            NormalizePeriod, "格式无法识别，如 09:00-11:30 工作日 每天");
     }
 
     /// <summary>U 盘白名单候选：当前插着的盘的标签和盘符。</summary>
@@ -134,6 +149,10 @@ public partial class ResetSettingsPage : SettingsPageBase, INotifyPropertyChange
     private static string? NormalizeUsb(string text) => UsbWhitelistEntry.Parse(text)?.ToString();
 
     private static string? NormalizeSubjectActions(string text) => SubjectActionEntry.Parse(text)?.ToString();
+
+    private static string? NormalizeBreak(string text) => BreakSkipEntry.Parse(text)?.ToString();
+
+    private static string? NormalizePeriod(string text) => NoResetPeriodEntry.Parse(text)?.ToString();
 
     private ClassIsland.PluginShared.TokenListEditor? Editor(string name) =>
         this.FindControl<ClassIsland.PluginShared.TokenListEditor>(name);
@@ -450,7 +469,9 @@ public partial class ResetSettingsPage : SettingsPageBase, INotifyPropertyChange
             nameof(MoveFolderWarning), nameof(UseMoveToFolder), nameof(UseRecycleBin),
             nameof(UseDirectDelete), nameof(AcrossTimesSummary), nameof(ShutdownTimesSummary),
             nameof(WhitelistSummary), nameof(HistoryText), nameof(UriTriggerSummary), nameof(UriListText),
-            nameof(UsbWhitelistSummary), nameof(SubjectActionsSummary), nameof(QuietSummary));
+            nameof(UsbWhitelistSummary), nameof(SubjectActionsSummary), nameof(QuietSummary),
+            nameof(NoResetBreaksSummary), nameof(NoResetPeriodsSummary),
+            nameof(LocalTriggerSummary), nameof(LocalUrlText));
     }
 
     /// <summary>全部重算，包括要枚举窗口和桌面的那几项。只在按「刷新」和状态真的变了时调。</summary>
@@ -499,6 +520,23 @@ public partial class ResetSettingsPage : SettingsPageBase, INotifyPropertyChange
         }
     }
 
+    /// <summary>本机 HTTP 触发的当前状态。</summary>
+    public string LocalTriggerSummary =>
+        Settings.EnableLocalHttpTrigger
+            ? $"监听 127.0.0.1:{Settings.LocalHttpPort}，只对这台电脑开放；令牌与上面的链接共用。"
+            : "已关闭：127.0.0.1 链接一律不响应。";
+
+    /// <summary>本机链接，带上当前令牌，直接可复制。</summary>
+    public string LocalUrlText
+    {
+        get
+        {
+            var token = Settings.UriTriggerToken;
+            return string.Join("\n", ExternalTriggerService.Commands
+                .Select(x => $"{x.Name}：{ExternalTriggerService.BuildLocalUrl(x.Command, Settings.LocalHttpPort, token)}"));
+        }
+    }
+
     private async void OnCopyUri(object? sender, RoutedEventArgs e)
     {
         var uri = ExternalTriggerService.BuildUri("run", Settings.UriTriggerToken);
@@ -506,6 +544,25 @@ public partial class ResetSettingsPage : SettingsPageBase, INotifyPropertyChange
         {
             await clipboard.SetTextAsync(uri);
         }
+    }
+
+    private async void OnCopyLocalUri(object? sender, RoutedEventArgs e)
+    {
+        var uri = ExternalTriggerService.BuildLocalUrl("run", Settings.LocalHttpPort, Settings.UriTriggerToken);
+        if (TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard)
+        {
+            await clipboard.SetTextAsync(uri);
+        }
+    }
+
+    private void OnLocalPortChanged(object? sender, RoutedEventArgs e)
+    {
+        if (sender is TextBox box && int.TryParse(box.Text, out var port) && port is > 0 and <= 65535)
+        {
+            Settings.LocalHttpPort = port;
+        }
+        _service?.RestartLocalTrigger();
+        Refresh();
     }
 
     private void OnCreateShortcut(object? sender, RoutedEventArgs e)
@@ -557,6 +614,48 @@ public partial class ResetSettingsPage : SettingsPageBase, INotifyPropertyChange
             }
 
             return head + "\n只做规则里列的步骤，没列的跳过；没写规则的科目按全局开关走。";
+        }
+    }
+
+    /// <summary>不还原的课间。</summary>
+    public string NoResetBreaksSummary
+    {
+        get
+        {
+            var rules = BreakSkipEntry.ParseAll(Settings.NoResetBreaks);
+            var invalid = Settings.NoResetBreaks.Count(x => BreakSkipEntry.Parse(x) is null);
+            var head = rules.Count == 0
+                ? "当前为空：每个课间都会按上面的条件判断是否自动复原。"
+                : $"当前 {rules.Count} 条：{string.Join("、", rules.Select(x => x.ToString()))}";
+            if (invalid > 0)
+            {
+                head += $"；另有 {invalid} 条格式不对已忽略";
+            }
+            return head + "\n序号按课表里的正课从 1 开始。手动执行不受影响。";
+        }
+    }
+
+    /// <summary>不还原时间段的当前规则与生效状态。</summary>
+    public string NoResetPeriodsSummary
+    {
+        get
+        {
+            var rules = NoResetPeriodEntry.ParseAll(Settings.NoResetPeriods);
+            var invalid = Settings.NoResetPeriods.Count(x => NoResetPeriodEntry.Parse(x) is null);
+            var used = new HashSet<string>(Settings.HandledPeriods);
+            var active = rules.Where(x => x.IsActive(DateTime.Now, used)).ToList();
+            var head = rules.Count == 0
+                ? "当前为空：不按时间段免还原。"
+                : $"当前 {rules.Count} 条：{string.Join("；", rules.Select(x => x.ToString()))}";
+            if (invalid > 0)
+            {
+                head += $"；另有 {invalid} 条格式不对已忽略";
+            }
+            if (active.Count > 0)
+            {
+                head += "\n现在正在生效，自动复原已暂停。";
+            }
+            return head + "\n时间段只拦自动复原；手动执行仍可用。";
         }
     }
 

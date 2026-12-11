@@ -195,6 +195,12 @@
                 <shared:TokenListEditor x:Name="SubjectActionsEditor"/>
             </controls:SettingsExpander>
 
+            <controls:SettingsExpander IconSource="{ci:FluentIconSource &#xE9D5;}"
+                                       Header="指定课间不还原"
+                                       Description="{Binding NoResetBreaksSummary}">
+                <shared:TokenListEditor x:Name="NoResetBreaksEditor"/>
+            </controls:SettingsExpander>
+
             <Separator Margin="0 12 0 4"/>
             <ci:IconText Glyph="&#xE768;" Text="考试 / 免打扰" Margin="0 0 0 4"/>
 
@@ -207,6 +213,12 @@
                 <TextBox Margin="0 8 0 0"
                          Watermark="到点自动结束，如 11:30；留空 = 手动关闭"
                          Text="{Binding Settings.QuietUntil, Mode=TwoWay}"/>
+            </controls:SettingsExpander>
+
+            <controls:SettingsExpander IconSource="{ci:FluentIconSource &#xE768;}"
+                                       Header="按时间段不还原"
+                                       Description="{Binding NoResetPeriodsSummary}">
+                <shared:TokenListEditor x:Name="NoResetPeriodsEditor"/>
             </controls:SettingsExpander>
 
             <Separator Margin="0 12 0 4"/>
@@ -432,6 +444,38 @@
                             <ci:IconText Glyph="&#xE7B5;" Text="创建桌面快捷方式"/>
                         </Button>
                     </StackPanel>
+                </controls:SettingsExpander.Footer>
+            </controls:SettingsExpander>
+
+            <Separator Margin="0 12 0 4"/>
+            <ci:IconText Glyph="&#xE71B;" Text="本机链接触发（127.0.0.1）" Margin="0 0 0 4"/>
+
+            <TextBlock Classes="l-instructive" TextWrapping="Wrap"
+                       Text="在本机浏览器打开 http://127.0.0.1:端口/run 就能触发复原。只监听 127.0.0.1，局域网里的其它设备连不上；开关和端口改动立即生效。"/>
+
+            <controls:SettingsExpander IconSource="{ci:FluentIconSource &#xE71B;}"
+                                       Header="允许本机链接触发"
+                                       Description="{Binding LocalTriggerSummary}">
+                <controls:SettingsExpander.Footer>
+                    <ToggleSwitch IsChecked="{Binding Settings.EnableLocalHttpTrigger, Mode=TwoWay}"/>
+                </controls:SettingsExpander.Footer>
+            </controls:SettingsExpander>
+
+            <controls:SettingsExpander IconSource="{ci:FluentIconSource &#xE9D5;}"
+                                       Header="监听端口"
+                                       Description="默认 18273；端口被占用时换一个，输入框失焦后生效。">
+                <TextBox Margin="0 8 0 0"
+                         Text="{Binding Settings.LocalHttpPort, Mode=TwoWay}"
+                         LostFocus="OnLocalPortChanged"/>
+            </controls:SettingsExpander>
+
+            <controls:SettingsExpander IconSource="{ci:FluentIconSource &#xE71B;}"
+                                       Header="本机链接"
+                                       Description="{Binding LocalUrlText}">
+                <controls:SettingsExpander.Footer>
+                    <Button Click="OnCopyLocalUri">
+                        <ci:IconText Glyph="&#xE8C8;" Text="复制执行链接"/>
+                    </Button>
                 </controls:SettingsExpander.Footer>
             </controls:SettingsExpander>
 
